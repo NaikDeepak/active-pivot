@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: risk-aggregator
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: risk-aggregator
+      auto-offset-reset: earliest
+
+server:
+  port: 8080
+
+risk:
+  ingestion:
+    csv-directory: ./data/eod
+  kafka:
+    intraday-topic: risk-deltas-intraday

@@ -1,0 +1,7 @@
+# see CLAUDE.md for project brief
+target/
+.idea/
+*.iml
+.DS_Store
+frontend/node_modules/
+frontend/dist/
