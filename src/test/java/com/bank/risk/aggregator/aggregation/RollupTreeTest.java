@@ -1,5 +1,6 @@
 package com.bank.risk.aggregator.aggregation;
 
+import com.bank.risk.aggregator.model.RiskDelta;
 import com.bank.risk.aggregator.model.RiskRecord;
 import org.junit.jupiter.api.Test;
 
@@ -126,6 +127,34 @@ class RollupTreeTest {
     @Test
     void emptyHierarchyIsRejected() {
         assertThatThrownBy(() -> new RollupTree(List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void reconfigureReplaysRecordsAndDeltasUnderNewHierarchy() {
+        RollupTree tree = new RollupTree();
+        RiskRecord r1 = record("T-1", "RATES-LDN-1", "RATES", "USD.SOFR", 100);
+        RiskRecord r2 = record("T-2", "FX-LDN-1", "FX", "EURUSD", 40);
+        tree.apply(r1);
+        tree.apply(r2);
+        RiskDelta delta = new RiskDelta("T-1", "RATES-LDN-1", "RATES", "USD", "USD.SOFR", "5Y", 25, AS_OF);
+        tree.applyDelta(delta);
+
+        tree.reconfigure(List.of(Dimension.CURRENCY, Dimension.TENOR), List.of(r1, r2), List.of(delta));
+
+        assertThat(tree.hierarchy()).containsExactly(Dimension.CURRENCY, Dimension.TENOR);
+        AggregateNodeDto root = tree.snapshot();
+        assertThat(root.riskMeasureSum()).isCloseTo(165, within(1e-9));
+        assertThat(root.children()).extracting(AggregateNodeDto::name).containsExactly("USD");
+        AggregateNodeDto usd = root.children().get(0);
+        assertThat(usd.riskMeasureSum()).isCloseTo(165, within(1e-9));
+        assertThat(usd.children()).extracting(AggregateNodeDto::name).containsExactly("5Y");
+    }
+
+    @Test
+    void reconfigureRejectsEmptyHierarchy() {
+        RollupTree tree = new RollupTree();
+        assertThatThrownBy(() -> tree.reconfigure(List.of(), List.of(), List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 }

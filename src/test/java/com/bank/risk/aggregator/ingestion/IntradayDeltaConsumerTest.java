@@ -3,6 +3,7 @@ package com.bank.risk.aggregator.ingestion;
 import com.bank.risk.aggregator.aggregation.AggregateCellUpdate;
 import com.bank.risk.aggregator.aggregation.RollupTree;
 import com.bank.risk.aggregator.push.AggregatePublisher;
+import com.bank.risk.aggregator.store.DeltaLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -22,7 +23,8 @@ class IntradayDeltaConsumerTest {
     private final ObjectMapper mapper = JsonMapper.builder().addModule(new JavaTimeModule()).build();
     private final RollupTree tree = new RollupTree();
     private final AggregatePublisher publisher = mock(AggregatePublisher.class);
-    private final IntradayDeltaConsumer consumer = new IntradayDeltaConsumer(mapper, tree, publisher);
+    private final DeltaLog deltaLog = new DeltaLog();
+    private final IntradayDeltaConsumer consumer = new IntradayDeltaConsumer(mapper, tree, publisher, deltaLog);
 
     private static final String VALID = """
             {"tradeId":"T-1","book":"RATES-LDN-1","desk":"RATES","currency":"USD",

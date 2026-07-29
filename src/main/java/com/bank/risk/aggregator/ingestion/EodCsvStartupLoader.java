@@ -2,6 +2,7 @@ package com.bank.risk.aggregator.ingestion;
 
 import com.bank.risk.aggregator.aggregation.RollupTree;
 import com.bank.risk.aggregator.model.RiskRecord;
+import com.bank.risk.aggregator.store.RiskRecordStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,13 +28,16 @@ public class EodCsvStartupLoader implements ApplicationRunner {
 
     private final CsvRiskRecordParser parser;
     private final RollupTree rollupTree;
+    private final RiskRecordStore recordStore;
     private final Path csvDirectory;
 
     public EodCsvStartupLoader(CsvRiskRecordParser parser,
                                RollupTree rollupTree,
+                               RiskRecordStore recordStore,
                                @Value("${risk.ingestion.csv-directory}") String csvDirectory) {
         this.parser = parser;
         this.rollupTree = rollupTree;
+        this.recordStore = recordStore;
         this.csvDirectory = Path.of(csvDirectory);
     }
 
@@ -55,6 +59,7 @@ public class EodCsvStartupLoader implements ApplicationRunner {
     private void loadFile(Path file) {
         try {
             List<RiskRecord> records = parser.parse(file);
+            recordStore.addAll(records);
             records.forEach(rollupTree::apply);
             log.info("Loaded {} records from {}", records.size(), file.getFileName());
         } catch (RuntimeException e) {

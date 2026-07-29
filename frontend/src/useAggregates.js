@@ -32,12 +32,16 @@ function comparePaths(a, b) {
 /**
  * Holds the aggregate state: REST snapshot on mount, then per-cell patches
  * from the STOMP feed. Returns the root (grand total) plus DFS-ordered,
- * expansion-filtered rows for the grid.
+ * expansion-filtered rows for the grid, and lets the caller reconfigure the
+ * row-grouping hierarchy (full server-side rebuild, so nodes are replaced
+ * wholesale rather than patched).
  */
 export function useAggregates() {
   const [nodes, setNodes] = useState(() => new Map());
   const [expanded, setExpanded] = useState(() => new Set(['']));
   const [connected, setConnected] = useState(false);
+  const [hierarchy, setHierarchyState] = useState([]);
+  const [reconfiguring, setReconfiguring] = useState(false);
 
   useEffect(() => {
     fetch('/api/aggregates')
@@ -47,6 +51,14 @@ export function useAggregates() {
       })
       .then((root) => setNodes(flatten(root, null, new Map())))
       .catch((err) => console.error('[risk-ui] initial load failed', err));
+
+    fetch('/api/aggregates/hierarchy')
+      .then((res) => {
+        if (!res.ok) throw new Error(`GET /api/aggregates/hierarchy: ${res.status}`);
+        return res.json();
+      })
+      .then(setHierarchyState)
+      .catch((err) => console.error('[risk-ui] hierarchy load failed', err));
 
     const client = new Client({
       brokerURL: `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}/ws`,
@@ -88,6 +100,28 @@ export function useAggregates() {
     });
   }, []);
 
+  const setHierarchy = useCallback(async (dimensions) => {
+    setReconfiguring(true);
+    try {
+      const res = await fetch('/api/aggregates/hierarchy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dimensions }),
+      });
+      if (!res.ok) throw new Error(`POST /api/aggregates/hierarchy: ${res.status}`);
+      const root = await res.json();
+      setNodes(flatten(root, null, new Map()));
+      setExpanded(new Set(['']));
+      setHierarchyState(dimensions);
+      return true;
+    } catch (err) {
+      console.error('[risk-ui] hierarchy change failed', err);
+      return false;
+    } finally {
+      setReconfiguring(false);
+    }
+  }, []);
+
   const all = [...nodes.values()].sort((a, b) => comparePaths(a.path, b.path));
   const childCounts = new Map();
   for (const node of all) {
@@ -117,5 +151,8 @@ export function useAggregates() {
     rows,
     connected,
     toggleExpanded,
+    hierarchy,
+    setHierarchy,
+    reconfiguring,
   };
 }

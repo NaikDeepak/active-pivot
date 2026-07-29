@@ -7,47 +7,50 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.DoubleAdder;
-import java.util.concurrent.atomic.LongAdder;
 
 /**
- * In-memory rollup tree over a fixed dimension hierarchy (default BOOK → DESK → RISK_FACTOR).
+ * In-memory rollup tree over a dimension hierarchy (default BOOK → DESK → RISK_FACTOR).
  *
- * Concurrency model: children maps are ConcurrentHashMap and measures are
- * DoubleAdder/LongAdder, so concurrent {@link #apply} calls from Kafka consumer
- * threads are safe without locking. {@link #snapshot()} is weakly consistent —
- * it may observe a delta on a leaf before its ancestors (or vice versa) while
- * writes are in flight, which is acceptable for a live-updating trader view.
+ * Concurrency model: every entry point that reads or writes {@code root}/{@code
+ * hierarchy} is {@code synchronized} on the tree instance. This is required so
+ * {@link #reconfigure} can atomically swap in a freshly-replayed tree without a
+ * concurrent Kafka delta being applied to a half-swapped state; per-node adds
+ * are cheap enough that the lock isn't a bottleneck at this scale. {@link
+ * #snapshot()} still hands out an immutable point-in-time copy.
  */
 @Component
 public class RollupTree {
 
     static final String ROOT_NAME = "TOTAL";
 
-    private final List<Dimension> hierarchy;
-    private final Node root = new Node();
+    private List<Dimension> hierarchy;
+    private Node root = new Node();
 
     public RollupTree() {
         this(List.of(Dimension.BOOK, Dimension.DESK, Dimension.RISK_FACTOR));
     }
 
     public RollupTree(List<Dimension> hierarchy) {
+        this.hierarchy = validated(hierarchy);
+    }
+
+    private static List<Dimension> validated(List<Dimension> hierarchy) {
         if (hierarchy == null || hierarchy.isEmpty()) {
             throw new IllegalArgumentException("hierarchy must have at least one dimension");
         }
-        this.hierarchy = List.copyOf(hierarchy);
+        return List.copyOf(hierarchy);
     }
 
-    public List<Dimension> hierarchy() {
+    public synchronized List<Dimension> hierarchy() {
         return hierarchy;
     }
 
     /** Adds one record's measures to the root and every node on the record's dimension path. */
-    public void apply(RiskRecord record) {
-        addAlongPath(record, record.riskMeasureValue(), 1);
+    public synchronized void apply(RiskRecord record) {
+        addAlongPath(root, hierarchy, record, record.riskMeasureValue(), 1);
     }
 
     /**
@@ -55,28 +58,48 @@ public class RollupTree {
      * Returns the new state of exactly the cells the delta touched (root plus
      * one node per hierarchy level), for pushing to live clients.
      */
-    public List<AggregateCellUpdate> applyDelta(RiskDelta delta) {
-        return addAlongPath(delta, delta.riskMeasureDelta(), 0);
+    public synchronized List<AggregateCellUpdate> applyDelta(RiskDelta delta) {
+        return addAlongPath(root, hierarchy, delta, delta.riskMeasureDelta(), 0);
     }
 
-    private List<AggregateCellUpdate> addAlongPath(RiskDimensions dims, double measureDelta, long countDelta) {
+    /**
+     * Rebuilds the tree under a new dimension order by replaying every EOD
+     * record then every applied delta from scratch, and atomically swaps it in.
+     * A full recompute — acceptable because it only runs on an explicit, rare
+     * hierarchy change from the UI, never per-delta.
+     */
+    public synchronized void reconfigure(List<Dimension> newHierarchy, List<RiskRecord> records, List<RiskDelta> deltas) {
+        List<Dimension> newHierarchyValidated = validated(newHierarchy);
+        Node newRoot = new Node();
+        for (RiskRecord record : records) {
+            addAlongPath(newRoot, newHierarchyValidated, record, record.riskMeasureValue(), 1);
+        }
+        for (RiskDelta delta : deltas) {
+            addAlongPath(newRoot, newHierarchyValidated, delta, delta.riskMeasureDelta(), 0);
+        }
+        this.hierarchy = newHierarchyValidated;
+        this.root = newRoot;
+    }
+
+    private static List<AggregateCellUpdate> addAlongPath(
+            Node root, List<Dimension> hierarchy, RiskDimensions dims, double measureDelta, long countDelta) {
         List<AggregateCellUpdate> touched = new ArrayList<>(hierarchy.size() + 1);
         List<String> path = new ArrayList<>(hierarchy.size());
         Node node = root;
         node.add(measureDelta, countDelta);
-        touched.add(new AggregateCellUpdate(path, node.measureSum.sum(), node.count.sum()));
+        touched.add(new AggregateCellUpdate(path, node.measureSum, node.count));
         for (Dimension dimension : hierarchy) {
             String value = dimension.valueOf(dims);
             path.add(value);
             node = node.children.computeIfAbsent(value, k -> new Node());
             node.add(measureDelta, countDelta);
-            touched.add(new AggregateCellUpdate(path, node.measureSum.sum(), node.count.sum()));
+            touched.add(new AggregateCellUpdate(path, node.measureSum, node.count));
         }
         return touched;
     }
 
     /** Immutable point-in-time copy of the whole tree, children sorted by name. */
-    public AggregateNodeDto snapshot() {
+    public synchronized AggregateNodeDto snapshot() {
         return toDto(ROOT_NAME, root);
     }
 
@@ -86,17 +109,17 @@ public class RollupTree {
             children.add(toDto(child.getKey(), child.getValue()));
         }
         children.sort(Comparator.comparing(AggregateNodeDto::name));
-        return new AggregateNodeDto(name, node.measureSum.sum(), node.count.sum(), List.copyOf(children));
+        return new AggregateNodeDto(name, node.measureSum, node.count, List.copyOf(children));
     }
 
     private static final class Node {
-        final ConcurrentHashMap<String, Node> children = new ConcurrentHashMap<>();
-        final DoubleAdder measureSum = new DoubleAdder();
-        final LongAdder count = new LongAdder();
+        final Map<String, Node> children = new HashMap<>();
+        double measureSum;
+        long count;
 
         void add(double measureDelta, long countDelta) {
-            measureSum.add(measureDelta);
-            count.add(countDelta);
+            measureSum += measureDelta;
+            count += countDelta;
         }
     }
 }

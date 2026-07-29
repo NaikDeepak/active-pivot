@@ -4,6 +4,7 @@ import com.bank.risk.aggregator.aggregation.AggregateCellUpdate;
 import com.bank.risk.aggregator.aggregation.RollupTree;
 import com.bank.risk.aggregator.model.RiskDelta;
 import com.bank.risk.aggregator.push.AggregatePublisher;
+import com.bank.risk.aggregator.store.DeltaLog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,11 +26,14 @@ public class IntradayDeltaConsumer {
     private final ObjectMapper objectMapper;
     private final RollupTree rollupTree;
     private final AggregatePublisher publisher;
+    private final DeltaLog deltaLog;
 
-    public IntradayDeltaConsumer(ObjectMapper objectMapper, RollupTree rollupTree, AggregatePublisher publisher) {
+    public IntradayDeltaConsumer(ObjectMapper objectMapper, RollupTree rollupTree, AggregatePublisher publisher,
+                                  DeltaLog deltaLog) {
         this.objectMapper = objectMapper;
         this.rollupTree = rollupTree;
         this.publisher = publisher;
+        this.deltaLog = deltaLog;
     }
 
     @KafkaListener(topics = "${risk.kafka.intraday-topic}", autoStartup = "${risk.kafka.auto-start:true}")
@@ -38,6 +42,7 @@ public class IntradayDeltaConsumer {
         if (delta == null) {
             return;
         }
+        deltaLog.record(delta);
         List<AggregateCellUpdate> touched = rollupTree.applyDelta(delta);
         publisher.publish(touched);
         log.debug("Applied delta {} for {}: {} cells updated",

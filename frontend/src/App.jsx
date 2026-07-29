@@ -1,7 +1,9 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AgGridReact } from 'ag-grid-react';
 import { ModuleRegistry, AllCommunityModule } from 'ag-grid-community';
 import { useAggregates } from './useAggregates.js';
+import DimensionPicker, { labelDimension } from './DimensionPicker.jsx';
+import RecordsGrid from './RecordsGrid.jsx';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -36,13 +38,22 @@ function HierarchyCell(props) {
 }
 
 export default function App() {
-  const { root, rows, connected, toggleExpanded } = useAggregates();
+  const { root, rows, connected, toggleExpanded, hierarchy, setHierarchy, reconfiguring } = useAggregates();
+  const [tab, setTab] = useState('aggregates');
+  const [dimensions, setDimensions] = useState([]);
+
+  useEffect(() => {
+    fetch('/api/dimensions')
+      .then((res) => res.json())
+      .then(setDimensions)
+      .catch((err) => console.error('[risk-ui] dimensions load failed', err));
+  }, []);
 
   const columnDefs = useMemo(
     () => [
       {
         field: 'name',
-        headerName: 'Book / Desk / Risk Factor',
+        headerName: hierarchy.length ? hierarchy.map(labelDimension).join(' / ') : 'Rows',
         cellRenderer: HierarchyCell,
         flex: 2,
         minWidth: 280,
@@ -64,7 +75,7 @@ export default function App() {
         enableCellChangeFlash: true,
       },
     ],
-    [],
+    [hierarchy],
   );
 
   const getRowId = useCallback((params) => params.data.key, []);
@@ -73,23 +84,52 @@ export default function App() {
   return (
     <div className="app">
       <header>
-        <h1>Risk Aggregator</h1>
-        <span className={connected ? 'status live' : 'status down'}>
-          {connected ? '● live' : '○ disconnected'}
-        </span>
+        <span className="brand">RISK AGGREGATOR</span>
+        <nav className="tabs">
+          <button
+            type="button"
+            className={tab === 'aggregates' ? 'tab active' : 'tab'}
+            onClick={() => setTab('aggregates')}
+          >
+            Aggregated Risk
+          </button>
+          <button type="button" className={tab === 'records' ? 'tab active' : 'tab'} onClick={() => setTab('records')}>
+            Raw Records
+          </button>
+        </nav>
+        <span className={connected ? 'status live' : 'status down'}>{connected ? '● live' : '○ disconnected'}</span>
       </header>
-      <div className="grid-container">
-        <AgGridReact
-          rowData={rows}
-          columnDefs={columnDefs}
-          getRowId={getRowId}
-          pinnedTopRowData={pinnedTopRowData}
-          context={{ toggleExpanded }}
-          animateRows={false}
-          headerHeight={36}
-          rowHeight={30}
-        />
-      </div>
+
+      {tab === 'aggregates' ? (
+        <div className="workspace">
+          <DimensionPicker
+            available={dimensions}
+            hierarchy={hierarchy}
+            onApply={setHierarchy}
+            applying={reconfiguring}
+          />
+          <div className="panel grid-panel">
+            <div className="grid-container">
+              <AgGridReact
+                rowData={rows}
+                columnDefs={columnDefs}
+                getRowId={getRowId}
+                pinnedTopRowData={pinnedTopRowData}
+                context={{ toggleExpanded }}
+                animateRows={false}
+                headerHeight={36}
+                rowHeight={30}
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="workspace">
+          <div className="panel grid-panel full-width">
+            <RecordsGrid active={tab === 'records'} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
